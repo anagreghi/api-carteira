@@ -69,9 +69,10 @@ curl localhost:3000/v1/transfers \
 - **Partidas dobradas:** cada operação grava um débito e um crédito que somam zero. O banco
   confere essa soma e impede alterar ou apagar o histórico.
 - **Defesa em camadas:** mesmo com um erro no código, uma restrição do banco impede saldo negativo.
-- **E-mail confirmado:** com `BREVO_API_KEY` e `EMAIL_FROM`, a conta só passa a existir quando o dono do
-  e-mail envia o código recebido e a senha. A resposta do cadastro é sempre a mesma, e só ele descobre se
-  já tinha conta. Sem as variáveis, a conta é criada na hora: serve para testar, não para uso real.
+- **E-mail confirmado:** com as variáveis do Mailjet (veja `.env.example`), a conta só passa a existir
+  quando o dono do e-mail envia o código recebido e a senha. A resposta do cadastro é sempre a mesma, e só
+  ele descobre se já tinha conta. Sem as variáveis, a conta é criada na hora: serve para testar, não para
+  uso real.
 - **Limite por usuário:** as rotas de carteira aceitam até 60 pedidos por minuto (30 em transferências).
 - **Centavos inteiros:** evitam erros de arredondamento.
 - **Paginação por cursor:** o extrato não repete nem pula itens quando chegam novas transações.

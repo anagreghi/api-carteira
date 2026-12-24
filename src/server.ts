@@ -2,14 +2,21 @@ import { buildApp } from './app.js'
 import { env } from './config.js'
 import { migrate, openDb } from './db.js'
 
+// Segredos só vêm do ambiente. Sem um JWT_SECRET forte, o servidor nem sobe.
+const jwtSecret = env('JWT_SECRET')
+if (jwtSecret.length < 32) throw new Error('JWT_SECRET precisa de 32 caracteres ou mais')
+
 const db = openDb(env('DATABASE_URL'))
 await migrate(db)
 
 const app = await buildApp({
   db,
-  jwtSecret: env('JWT_SECRET'),
+  jwtSecret,
   logger: true,
   ...(process.env.CLIENT_IP_HEADER && { clientIpHeader: process.env.CLIENT_IP_HEADER }),
+  ...(process.env.JWT_ISSUER && { jwtIssuer: process.env.JWT_ISSUER }),
+  ...(process.env.JWT_AUDIENCE && { jwtAudience: process.env.JWT_AUDIENCE }),
+  corsOrigins: (process.env.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean),
 })
 db.on('error', (error) => app.log.error(error))
 app.addHook('onClose', () => db.end())

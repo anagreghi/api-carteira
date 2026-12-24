@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
-import { buildApp } from '../src/app.js'
-import { migrate, openDb } from '../src/db.js'
+import type { buildApp } from '../src/app.js'
+import type { Db } from '../src/db.js'
+import { createTestDb, PASSWORD, testApp } from './helpers.js'
 
 // Cada execução usa um banco próprio, criado e removido aqui.
-const baseUrl = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres'
-const dbName = `test_${randomUUID().replaceAll('-', '')}`
-const root = openDb(baseUrl)
-const url = new URL(baseUrl)
-url.pathname = dbName
-const db = openDb(url.href)
+let db: Db
+let drop: () => Promise<void>
 let app: Awaited<ReturnType<typeof buildApp>>
 
 interface User { token: string; email: string }
@@ -26,7 +23,7 @@ const get = async (path: string, user: User) =>
 
 async function newUser(balanceCents = 0): Promise<User> {
   const n = ++count
-  const credentials = { email: `pessoa${n}@example.com`, password: 'senha-segura' }
+  const credentials = { email: `pessoa${n}@example.com`, password: PASSWORD }
   const send = (path: string, payload: object) => app.inject({
     method: 'POST', url: `/v1/auth/${path}`, payload,
     remoteAddress: `10.0.0.${n}`, // um IP por pessoa, para não esbarrar no limite de tentativas
@@ -41,10 +38,8 @@ const pay = (from: User, to: User, amountCents: number, key?: string) =>
   post('/transfers', { toEmail: to.email, amountCents }, from, key)
 
 before(async () => {
-  await root.query(`CREATE DATABASE ${dbName}`)
-  await migrate(db)
-  await migrate(db) // aplicar de novo não pode falhar
-  app = await buildApp({ db, jwtSecret: 'x'.repeat(32), clientIpHeader: 'CF-Connecting-IP' })
+  ({ db, drop } = await createTestDb())
+  app = await testApp(db)
 })
 after(async () => {
   try {
@@ -57,9 +52,7 @@ after(async () => {
     assert.equal(total.rows[0].total, 0, 'nenhum centavo é criado ou perdido')
   } finally {
     await app?.close()
-    await db.end()
-    await root.query(`DROP DATABASE IF EXISTS ${dbName}`)
-    await root.end()
+    await drop()
   }
 })
 
@@ -67,7 +60,7 @@ test('autenticação', async () => {
   const user = await newUser()
   const wrong = { email: user.email, password: 'errada' }
   assert.equal((await post('/auth/login', wrong)).statusCode, 401)
-  const repeated = { name: 'x', email: user.email.toUpperCase(), password: 'senha-segura' }
+  const repeated = { name: 'x', email: user.email.toUpperCase(), password: PASSWORD }
   assert.equal((await post('/auth/register', repeated)).statusCode, 409)
   assert.equal((await app.inject('/v1/balance')).statusCode, 401)
   assert.equal((await post('/deposits', { amountCents: 1 })).statusCode, 401)
@@ -169,10 +162,11 @@ test('o banco protege o histórico e os saldos', async () => {
     FROM transactions t`), /não soma zero/)
 })
 
-test('login tem limite de tentativas', async () => {
+test('login tem limite de tentativas por visitante', async () => {
   const codes = []
   for (let i = 0; i < 11; i++) {
-    codes.push((await post('/auth/login', { email: 'ninguem@example.com', password: 'x' })).statusCode)
+    const email = `ninguem${i}@example.com` // e-mails diferentes: aqui o limite testado é o do IP
+    codes.push((await post('/auth/login', { email, password: 'x' })).statusCode)
   }
   assert.equal(codes.at(-1), 429)
   const otherVisitor = await app.inject({

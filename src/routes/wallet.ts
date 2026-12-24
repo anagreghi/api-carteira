@@ -1,6 +1,6 @@
 import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox'
 import { Type } from 'typebox'
-import { requireUser } from '../auth.js'
+import { requireFreshAuth, requireUser } from '../auth.js'
 import type { Db } from '../db.js'
 import { accountOf, deposit, transfer } from '../ledger.js'
 import { ApiError, Email } from '../schemas.js'
@@ -25,8 +25,11 @@ const IdempotencyHeaders = Type.Object({
 })
 const secured = [{ bearer: [] }]
 
+/** Transferências acima deste valor (R$ 5.000,00) exigem senha conferida há até 10 minutos. */
+export const FRESH_AUTH_TRANSFER_CENTS = 500_000
+
 export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, { db }) => {
-  app.addHook('onRequest', requireUser)
+  app.addHook('onRequest', requireUser(db))
 
   app.get('/balance', {
     schema: {
@@ -54,6 +57,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
   app.post('/transfers', {
     schema: {
       tags: ['Carteira'], summary: 'Transferir para outro usuário', security: secured,
+      description: 'Acima de R$ 5.000,00, exige reautenticação recente (/v1/auth/reauthenticate).',
       headers: IdempotencyHeaders,
       body: Type.Object({
         toEmail: Type.Unsafe<string>({ ...Email, examples: ['bruno@example.com'] }),
@@ -63,6 +67,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
       response: { 201: Receipt, '4xx': ApiError },
     },
   }, async (req, reply) => {
+    if (req.body.amountCents > FRESH_AUTH_TRANSFER_CENTS) await requireFreshAuth(req, reply)
     const { receipt, replayed } = await transfer(db, {
       userId: req.user.id,
       idempotencyKey: req.headers['idempotency-key'],

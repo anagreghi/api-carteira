@@ -1,11 +1,21 @@
 // Cria duas contas de demonstração com saldo. Pode ser executado mais de uma vez.
+import { hibpBreachCheck } from './breach.js'
 import { env } from './config.js'
 import { migrate, openDb } from './db.js'
 import { deposit } from './ledger.js'
+import { PASSWORD_MAX, PASSWORD_MIN } from './password.js'
 import { createUser } from './users.js'
 
+// A senha das contas de demonstração vem só do ambiente; nada fica no código.
 const password = env('DEMO_PASSWORD')
-if (password.length < 8) throw new Error('DEMO_PASSWORD precisa de 8 caracteres ou mais')
+if (password.length < PASSWORD_MIN || password.length > PASSWORD_MAX) {
+  throw new Error(`DEMO_PASSWORD precisa ter de ${PASSWORD_MIN} a ${PASSWORD_MAX} caracteres`)
+}
+const leaks = await hibpBreachCheck()(password).catch(() => {
+  console.warn('Consulta de senhas vazadas indisponível; seguindo sem ela')
+  return 0
+})
+if (leaks > 0) throw new Error('DEMO_PASSWORD aparece em vazamentos conhecidos; escolha outra')
 
 const db = openDb(env('DATABASE_URL'))
 try {

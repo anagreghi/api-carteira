@@ -5,20 +5,40 @@ export interface Email {
 }
 export type SendEmail = (email: Email) => Promise<void>
 
-/** Envia pela API HTTP da Brevo (https://www.brevo.com). */
-export const brevoMailer = (options: { apiKey: string; from: string }): SendEmail =>
+export interface MailjetOptions {
+  apiKey: string
+  secretKey: string
+  from: string
+}
+
+/** Envia pela Send API v3.1 do Mailjet (https://dev.mailjet.com). */
+export const mailjetMailer = ({ apiKey, secretKey, from }: MailjetOptions): SendEmail =>
   async ({ to, subject, text }) => {
-    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    const response = await fetch('https://api.mailjet.com/v3.1/send', {
       method: 'POST',
-      headers: { 'api-key': options.apiKey, 'content-type': 'application/json' },
+      headers: {
+        authorization: `Basic ${Buffer.from(`${apiKey}:${secretKey}`).toString('base64')}`,
+        'content-type': 'application/json',
+      },
       body: JSON.stringify({
-        sender: { name: 'API de carteira', email: options.from },
-        to: [{ email: to }],
-        subject,
-        textContent: text,
+        Messages: [{
+          From: { Email: from, Name: 'API de carteira' },
+          To: [{ Email: to }],
+          Subject: subject,
+          TextPart: text,
+        }],
       }),
       signal: AbortSignal.timeout(15_000),
     })
-    // Sem o corpo da resposta: ele pode trazer o endereço da pessoa, e o erro vai para o log.
-    if (!response.ok) throw new Error(`A Brevo recusou o envio (HTTP ${response.status})`)
+    // Só o código HTTP e o do Mailjet: o resto da resposta pode trazer o endereço da pessoa, e o erro vai para o log.
+    const body = await response.json().catch(() => undefined) as MailjetResponse | undefined
+    const message = body?.Messages?.[0]
+    if (response.ok && message?.Status === 'success') return
+    const code = message?.Errors?.[0]?.ErrorCode ?? body?.ErrorCode ?? 'sem código'
+    throw new Error(`O Mailjet recusou o envio (HTTP ${response.status}, ${code})`)
   }
+
+interface MailjetResponse {
+  ErrorCode?: string
+  Messages?: { Status?: string; Errors?: { ErrorCode?: string }[] }[]
+}

@@ -1,13 +1,16 @@
+import type { MailjetOptions } from './mailer.js'
 import { existsSync } from 'node:fs'
 
 if (existsSync('.env')) process.loadEnvFile('.env')
 
-/** A confirmação de e-mail liga quando as duas variáveis existem. Só uma delas é erro de configuração. */
-export function emailConfig(): { apiKey: string; from: string } | undefined {
-  const { BREVO_API_KEY: apiKey, EMAIL_FROM: from } = process.env
-  if (!apiKey && !from) return undefined
-  if (!apiKey || !from) throw new Error('Defina BREVO_API_KEY e EMAIL_FROM juntas, ou nenhuma das duas')
-  return { apiKey, from }
+/** A confirmação de e-mail liga quando as três variáveis existem. Só parte delas é erro de configuração. */
+export function emailConfig(): MailjetOptions | undefined {
+  const { MAILJET_API_KEY: apiKey, MAILJET_SECRET_KEY: secretKey, EMAIL_FROM: from } = process.env
+  if (!apiKey && !secretKey && !from) return undefined
+  if (!apiKey || !secretKey || !from) {
+    throw new Error('Defina MAILJET_API_KEY, MAILJET_SECRET_KEY e EMAIL_FROM juntas, ou nenhuma delas')
+  }
+  return { apiKey, secretKey, from }
 }
 
 export function env(name: string, fallback?: string): string {

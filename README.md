@@ -26,8 +26,9 @@ Documentação interativa: http://localhost:3000/docs
 
 ## Publicar
 
-O [`render.yaml`](render.yaml) descreve o serviço no Render (New → Blueprint). O banco pode ser
-qualquer PostgreSQL: informe o endereço em `DATABASE_URL`. As tabelas são criadas ao iniciar.
+O [`render.yaml`](render.yaml) descreve o serviço no Render (New → Blueprint). As tabelas
+são criadas ao iniciar. O banco grátis do Render expira em 30 dias; para usar outro PostgreSQL,
+basta trocar `DATABASE_URL`.
 
 ## Rotas
 

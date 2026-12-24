@@ -12,9 +12,18 @@ services:
         value: "22"
       - key: JWT_SECRET
         generateValue: true
-      # Endereço do PostgreSQL: o Render pede o valor ao criar o serviço
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: api-carteira-db
+          property: connectionString
       # O Render fica atrás da Cloudflare, que informa aqui o IP do visitante
       - key: CLIENT_IP_HEADER
         value: cf-connecting-ip
+
+databases:
+  # O plano grátis do Render expira em 30 dias. Para manter no ar, troque DATABASE_URL.
+  - name: api-carteira-db
+    plan: free
+    region: oregon
+    postgresMajorVersion: "16"
+    ipAllowList: [] # só acessível de dentro do Render

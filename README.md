@@ -5,6 +5,12 @@ API REST para guardar saldo, transferir entre usuários e consultar extrato, com
 
 Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
 
+**Demonstração:** https://api-carteira-1q2a.onrender.com/docs (plano grátis: o primeiro acesso
+pode levar cerca de um minuto).
+
+Para testar pelo navegador: crie duas contas em `register`, faça `login`, cole o token em
+**Authorize**, deposite e transfira para o e-mail da outra conta. Não use uma senha real.
+
 **Tecnologias:** TypeScript, Fastify, PostgreSQL, JWT, OpenAPI e GitHub Actions.
 
 ## Como rodar

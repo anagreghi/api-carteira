@@ -1,0 +1,57 @@
+import jwt from '@fastify/jwt'
+import rateLimit from '@fastify/rate-limit'
+import swagger from '@fastify/swagger'
+import swaggerUi from '@fastify/swagger-ui'
+import Fastify, { type FastifyError } from 'fastify'
+import { pgCode, type Db } from './db.js'
+import { authRoutes } from './routes/auth.js'
+import { walletRoutes } from './routes/wallet.js'
+import { validatorCompiler } from './validation.js'
+
+export async function buildApp(options: {
+  db: Db
+  jwtSecret: string
+  logger?: boolean
+}) {
+  const { db } = options
+  if (options.jwtSecret.length < 32) throw new Error('JWT_SECRET precisa de 32 caracteres ou mais')
+
+  const app = Fastify({ logger: options.logger ?? false })
+
+  app.setValidatorCompiler(validatorCompiler)
+
+  app.setErrorHandler<FastifyError>((error, req, reply) => {
+    if ((error.statusCode ?? 500) < 500) return reply.send(error)
+    // Classe 22 do PostgreSQL: valor que o banco não aceita (ex.: caractere nulo em um texto).
+    if (pgCode(error)?.startsWith('22')) {
+      return reply.code(400).send({
+        statusCode: 400, error: 'Bad Request', message: 'Valor inválido na requisição',
+      })
+    }
+    req.log.error(error)
+    return reply.code(500).send({
+      statusCode: 500, error: 'Internal Server Error', message: 'Erro interno',
+    })
+  })
+
+  await app.register(jwt, { secret: options.jwtSecret, sign: { expiresIn: '1h' } })
+  await app.register(rateLimit, { global: false })
+  await app.register(swagger, {
+    openapi: {
+      info: { title: 'API de carteira digital', version: '1.0.0' },
+      components: {
+        securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+      },
+    },
+  })
+  await app.register(swaggerUi, { routePrefix: '/docs' })
+
+  app.get('/health', { schema: { tags: ['Sistema'] } }, async () => {
+    await db.query('SELECT 1')
+    return { status: 'ok' }
+  })
+  await app.register(authRoutes, { prefix: '/v1/auth', db })
+  await app.register(walletRoutes, { prefix: '/v1', db })
+
+  return app
+}

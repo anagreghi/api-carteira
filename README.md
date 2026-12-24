@@ -1,0 +1,68 @@
+# API de carteira digital
+
+API REST para guardar saldo, transferir entre usuários e consultar extrato, com foco em
+**consistência**: nenhum centavo é criado, perdido ou gasto duas vezes.
+
+Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
+
+**Tecnologias:** TypeScript, Fastify, PostgreSQL, JWT, OpenAPI e GitHub Actions.
+
+## Como rodar
+
+Requer Node.js 22+ e Docker.
+
+```bash
+npm install
+docker compose up -d
+cp .env.example .env   # preencha JWT_SECRET e DEMO_PASSWORD
+npm run seed           # cria as tabelas e as contas ana@ e bruno@example.com, com R$ 1.000 cada
+npm run dev
+```
+
+Documentação interativa: http://localhost:3000/docs
+
+- Testes (com o banco ligado): `npm test`
+- Produção: `npm run build && npm start`
+
+## Rotas
+
+| Método | Rota | O que faz |
+|---|---|---|
+| POST | `/v1/auth/register` | Cria usuário e carteira |
+| POST | `/v1/auth/login` | Devolve o token de acesso |
+| GET | `/v1/balance` | Saldo |
+| POST | `/v1/deposits` | Depósito simulado |
+| POST | `/v1/transfers` | Transferência por e-mail |
+| GET | `/v1/statement?limit=20&before=` | Extrato paginado |
+
+Fora as de autenticação, todas exigem `Authorization: Bearer <token>`. Depósitos e
+transferências também exigem `Idempotency-Key`, um identificador único do pedido:
+
+```bash
+curl localhost:3000/v1/transfers \
+  -H "authorization: Bearer $TOKEN" -H "idempotency-key: $(uuidgen)" \
+  -H "content-type: application/json" \
+  -d '{"toEmail":"bruno@example.com","amountCents":2500,"description":"Almoço"}'
+```
+
+## Decisões técnicas
+
+- **Saldo não é gasto duas vezes:** as contas são bloqueadas no banco antes de conferir o saldo.
+  Um teste dispara 20 transferências de uma conta que só cobre 5, e exatamente 5 passam.
+- **Sem deadlock:** as contas são bloqueadas sempre na ordem do id, então A→B e B→A ao mesmo
+  tempo não ficam esperando um pelo outro.
+- **Idempotência:** se a conexão cair e o cliente repetir o pedido com a mesma chave, ele recebe
+  o recibo original e nada é cobrado de novo, mesmo com os pedidos chegando juntos.
+- **Partidas dobradas:** cada operação grava um débito e um crédito que somam zero. O banco
+  confere essa soma e impede alterar ou apagar o histórico.
+- **Defesa em camadas:** mesmo com um erro no código, uma restrição do banco impede saldo negativo.
+- **Centavos inteiros:** evitam erros de arredondamento.
+- **Paginação por cursor:** o extrato não repete nem pula itens quando chegam novas transações.
+
+O núcleo está em [`src/ledger.ts`](src/ledger.ts) e [`migrations/001_init.sql`](migrations/001_init.sql).
+
+## Limitações conhecidas
+
+- Todos os depósitos passam por uma mesma conta "externa", que vira gargalo em volume alto.
+- O token vale 1 hora e não pode ser revogado antes disso.
+- O limite de tentativas de login fica na memória, portanto é contado por servidor.

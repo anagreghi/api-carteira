@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { after, before, test } from 'node:test'
+import { buildApp } from '../src/app.js'
+import { migrate, openDb } from '../src/db.js'
+
+// Cada execução usa um banco próprio, criado e removido aqui.
+const baseUrl = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres'
+const dbName = `test_${randomUUID().replaceAll('-', '')}`
+const root = openDb(baseUrl)
+const url = new URL(baseUrl)
+url.pathname = dbName
+const db = openDb(url.href)
+let app: Awaited<ReturnType<typeof buildApp>>
+
+interface User { token: string; email: string }
+let count = 0
+
+const post = (path: string, payload: object, user?: User, key: string = randomUUID()) =>
+  app.inject({
+    method: 'POST', url: `/v1${path}`, payload,
+    headers: { 'idempotency-key': key, ...(user && { authorization: `Bearer ${user.token}` }) },
+  })
+const get = async (path: string, user: User) =>
+  (await app.inject({ url: `/v1${path}`, headers: { authorization: `Bearer ${user.token}` } })).json()
+
+async function newUser(balanceCents = 0): Promise<User> {
+  const n = ++count
+  const credentials = { email: `pessoa${n}@example.com`, password: 'senha-segura' }
+  const send = (path: string, payload: object) => app.inject({
+    method: 'POST', url: `/v1/auth/${path}`, payload,
+    remoteAddress: `10.0.0.${n}`, // um IP por pessoa, para não esbarrar no limite de tentativas
+  })
+  assert.equal((await send('register', { name: `Pessoa ${n}`, ...credentials })).statusCode, 201)
+  const user = { email: credentials.email, token: (await send('login', credentials)).json().token }
+  if (balanceCents) assert.equal((await post('/deposits', { amountCents: balanceCents }, user)).statusCode, 201)
+  return user
+}
+const balance = async (user: User) => (await get('/balance', user)).balanceCents as number
+const pay = (from: User, to: User, amountCents: number, key?: string) =>
+  post('/transfers', { toEmail: to.email, amountCents }, from, key)
+
+before(async () => {
+  await root.query(`CREATE DATABASE ${dbName}`)
+  await migrate(db)
+  await migrate(db) // aplicar de novo não pode falhar
+  app = await buildApp({ db, jwtSecret: 'x'.repeat(32) })
+})
+after(async () => {
+  try {
+    // Depois de todos os testes, os livros precisam fechar.
+    const { rows } = await db.query(`
+      SELECT a.id FROM accounts a LEFT JOIN entries e ON e.account_id = a.id
+      GROUP BY a.id HAVING a.balance_cents <> coalesce(sum(e.amount_cents), 0)`)
+    assert.deepEqual(rows, [], 'todo saldo é igual à soma dos seus lançamentos')
+    const total = await db.query('SELECT sum(balance_cents)::bigint AS total FROM accounts')
+    assert.equal(total.rows[0].total, 0, 'nenhum centavo é criado ou perdido')
+  } finally {
+    await app?.close()
+    await db.end()
+    await root.query(`DROP DATABASE IF EXISTS ${dbName}`)
+    await root.end()
+  }
+})
+
+test('autenticação', async () => {
+  const user = await newUser()
+  const wrong = { email: user.email, password: 'errada' }
+  assert.equal((await post('/auth/login', wrong)).statusCode, 401)
+  const repeated = { name: 'x', email: user.email.toUpperCase(), password: 'senha-segura' }
+  assert.equal((await post('/auth/register', repeated)).statusCode, 409)
+  assert.equal((await app.inject('/v1/balance')).statusCode, 401)
+  assert.equal((await post('/deposits', { amountCents: 1 })).statusCode, 401)
+})
+
+test('deposita, transfere e mostra nos dois extratos', async () => {
+  const [ana, bia] = [await newUser(1000), await newUser()]
+  const response = await post('/transfers',
+    { toEmail: bia.email.toUpperCase(), amountCents: 300, description: 'Almoço' }, ana)
+  assert.equal(response.statusCode, 201)
+  assert.equal(response.json().balanceAfterCents, 700)
+  assert.deepEqual([await balance(ana), await balance(bia)], [700, 300])
+  const [sent] = (await get('/statement', ana)).entries
+  const [received] = (await get('/statement', bia)).entries
+  assert.equal(sent.amountCents, -300)
+  assert.equal(received.amountCents, 300)
+  assert.equal(received.description, 'Almoço')
+  assert.equal(received.transactionId, sent.transactionId)
+})
+
+test('20 transferências simultâneas não gastam o mesmo saldo', async () => {
+  const [ana, bia] = [await newUser(500), await newUser()]
+  const results = await Promise.all(Array.from({ length: 20 }, () => pay(ana, bia, 100)))
+  assert.deepEqual(results.map((r) => r.statusCode).sort(),
+    [...Array(5).fill(201), ...Array(15).fill(422)])
+  assert.deepEqual([await balance(ana), await balance(bia)], [0, 500])
+})
+
+test('transferências cruzadas simultâneas não travam', async () => {
+  const [ana, bia] = [await newUser(5000), await newUser(5000)]
+  const results = await Promise.all(
+    Array.from({ length: 40 }, (_, i) => i % 2 ? pay(ana, bia, 10) : pay(bia, ana, 10)))
+  assert.ok(results.every((r) => r.statusCode === 201))
+  assert.deepEqual([await balance(ana), await balance(bia)], [5000, 5000])
+})
+
+test('repetir o pedido com a mesma chave não cobra duas vezes', async () => {
+  const [ana, bia] = [await newUser(1000), await newUser()]
+  const key = randomUUID()
+  const results = await Promise.all(Array.from({ length: 10 }, () => pay(ana, bia, 400, key)))
+  assert.ok(results.every((r) => r.statusCode === 201))
+  assert.equal(new Set(results.map((r) => r.body)).size, 1, 'todas recebem o mesmo recibo')
+  assert.equal(results.filter((r) => r.headers['idempotency-replayed'] === 'false').length, 1)
+  assert.deepEqual([await balance(ana), await balance(bia)], [600, 400])
+  assert.equal((await pay(ana, bia, 1, key)).statusCode, 422, 'mesma chave, outro valor')
+  assert.equal((await pay(bia, ana, 1, key)).statusCode, 201, 'a chave é separada por usuário')
+})
+
+test('falha por saldo não consome a chave', async () => {
+  const [ana, bia] = [await newUser(), await newUser()]
+  const key = randomUUID()
+  assert.equal((await pay(ana, bia, 100, key)).statusCode, 422)
+  await post('/deposits', { amountCents: 100 }, ana)
+  assert.equal((await pay(ana, bia, 100, key)).statusCode, 201)
+})
+
+test('recusa pedidos inválidos', async () => {
+  const [ana, bia] = [await newUser(1000), await newUser()]
+  for (const amountCents of [0, -5, 1.5, '100', null, 10_000_001]) {
+    const r = await post('/transfers', { toEmail: bia.email, amountCents }, ana)
+    assert.equal(r.statusCode, 400, `valor ${amountCents}`)
+  }
+  assert.equal((await pay(ana, ana, 1)).statusCode, 422)
+  assert.equal((await pay(ana, { token: '', email: 'ninguem@example.com' }, 1)).statusCode, 404)
+  assert.equal((await pay(ana, bia, 1, 'curta')).statusCode, 400)
+  const nul = { toEmail: bia.email, amountCents: 1, description: 'a\u0000b' }
+  assert.equal((await post('/transfers', nul, ana)).statusCode, 400)
+  const noKey = await app.inject({
+    method: 'POST', url: '/v1/deposits', payload: { amountCents: 1 },
+    headers: { authorization: `Bearer ${ana.token}` },
+  })
+  assert.equal(noKey.statusCode, 400)
+  assert.equal(await balance(ana), 1000)
+})
+
+test('extrato pagina sem repetir nem pular', async () => {
+  const user = await newUser()
+  for (let i = 1; i <= 5; i++) await post('/deposits', { amountCents: i }, user)
+  const amounts: number[] = []
+  let cursor: number | null = null
+  do {
+    const page = await get(`/statement?limit=2${cursor ? `&before=${cursor}` : ''}`, user)
+    amounts.push(...page.entries.map((e: { amountCents: number }) => e.amountCents))
+    cursor = page.nextCursor
+  } while (cursor)
+  assert.deepEqual(amounts, [5, 4, 3, 2, 1])
+})
+
+test('o banco protege o histórico e os saldos', async () => {
+  await newUser(100)
+  await assert.rejects(db.query('UPDATE entries SET amount_cents = 1'), /imutáveis/)
+  await assert.rejects(db.query('DELETE FROM transactions'), /imutáveis/)
+  await assert.rejects(
+    db.query('UPDATE accounts SET balance_cents = -1 WHERE user_id IS NOT NULL'), /no_overdraft/)
+  await assert.rejects(db.query(`
+    INSERT INTO entries (transaction_id, account_id, amount_cents, balance_after_cents)
+    SELECT max(t.id), (SELECT min(id) FROM accounts WHERE id NOT IN
+      (SELECT account_id FROM entries WHERE transaction_id = (SELECT max(id) FROM transactions))), 5, 5
+    FROM transactions t`), /não soma zero/)
+})
+
+test('login tem limite de tentativas', async () => {
+  const codes = []
+  for (let i = 0; i < 11; i++) {
+    codes.push((await post('/auth/login', { email: 'ninguem@example.com', password: 'x' })).statusCode)
+  }
+  assert.equal(codes.at(-1), 429)
+})

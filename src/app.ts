@@ -8,6 +8,19 @@ import { authRoutes } from './routes/auth.js'
 import { walletRoutes } from './routes/wallet.js'
 import { validatorCompiler } from './validation.js'
 
+const INTRO = `Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
+
+**Como testar**
+1. Crie duas contas em \`/v1/auth/register\`. Invente os e-mails (o do exemplo pode já
+   estar em uso) e não use uma senha real.
+2. Faça login com a primeira e copie o \`token\`.
+3. Clique em **Authorize** e cole o token.
+4. Deposite um valor e transfira para o e-mail da segunda conta. Cada pedido novo precisa de uma
+   \`idempotency-key\` diferente; repetir a mesma devolve o recibo original, sem cobrar de novo.
+
+Os valores são em centavos: 2500 = R$ 25,00.
+[Código no GitHub](https://github.com/anagreghi/api-carteira)`
+
 export async function buildApp(options: {
   db: Db
   jwtSecret: string
@@ -48,13 +61,13 @@ export async function buildApp(options: {
   })
   await app.register(swagger, {
     openapi: {
-      info: { title: 'API de carteira digital', version: '1.0.0' },
+      info: { title: 'API de carteira digital', version: '1.0.0', description: INTRO },
       components: {
         securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
       },
     },
   })
-  await app.register(swaggerUi, { routePrefix: '/docs' })
+  await app.register(swaggerUi, { routePrefix: '/docs', theme: { title: 'API de carteira digital' } })
 
   app.get('/', { schema: { hide: true } }, async (_req, reply) => reply.redirect('/docs'))
   app.get('/health', { schema: { tags: ['Sistema'] } }, async () => {

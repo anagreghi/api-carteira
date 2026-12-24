@@ -3,9 +3,10 @@ import { Type } from 'typebox'
 import { requireUser } from '../auth.js'
 import type { Db } from '../db.js'
 import { accountOf, deposit, transfer } from '../ledger.js'
+import { ApiError, Email } from '../schemas.js'
 
 const Cents = Type.Integer({
-  minimum: 1, maximum: 10_000_000, description: 'Valor em centavos (até R$ 100.000,00)',
+  minimum: 1, maximum: 10_000_000, examples: [2500], description: 'Valor em centavos (até R$ 100.000,00)',
 })
 const MovementType = Type.Union([Type.Literal('deposit'), Type.Literal('transfer')])
 const Receipt = Type.Object({
@@ -18,7 +19,7 @@ const Receipt = Type.Object({
 })
 const IdempotencyHeaders = Type.Object({
   'idempotency-key': Type.String({
-    minLength: 8, maxLength: 100,
+    minLength: 8, maxLength: 100, examples: ['pedido-0001'],
     description: 'Identificador único do pedido, como um UUID. Use o mesmo ao tentar de novo.',
   }),
 })
@@ -30,7 +31,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
   app.get('/balance', {
     schema: {
       tags: ['Carteira'], summary: 'Consultar saldo', security: secured,
-      response: { 200: Type.Object({ balanceCents: Type.Integer() }) },
+      response: { 200: Type.Object({ balanceCents: Type.Integer() }), '4xx': ApiError },
     },
   }, async (req) => ({ balanceCents: (await accountOf(db, req.user.id)).balance_cents }))
 
@@ -39,7 +40,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
       tags: ['Carteira'], summary: 'Depositar (simulado, sem dinheiro real)', security: secured,
       headers: IdempotencyHeaders,
       body: Type.Object({ amountCents: Cents }),
-      response: { 201: Receipt },
+      response: { 201: Receipt, '4xx': ApiError },
     },
   }, async (req, reply) => {
     const { receipt, replayed } = await deposit(db, {
@@ -55,11 +56,11 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
       tags: ['Carteira'], summary: 'Transferir para outro usuário', security: secured,
       headers: IdempotencyHeaders,
       body: Type.Object({
-        toEmail: Type.String({ format: 'email', maxLength: 254 }),
+        toEmail: Type.Unsafe<string>({ ...Email, examples: ['bruno@example.com'] }),
         amountCents: Cents,
-        description: Type.Optional(Type.String({ maxLength: 200 })),
+        description: Type.Optional(Type.String({ maxLength: 200, examples: ['Almoço'] })),
       }),
-      response: { 201: Receipt },
+      response: { 201: Receipt, '4xx': ApiError },
     },
   }, async (req, reply) => {
     const { receipt, replayed } = await transfer(db, {
@@ -96,6 +97,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
           })),
           nextCursor: Type.Union([Type.Integer(), Type.Null()]),
         }),
+        '4xx': ApiError,
       },
     },
   }, async (req) => {

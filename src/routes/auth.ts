@@ -3,9 +3,8 @@ import { Type } from 'typebox'
 import type { Db } from '../db.js'
 import { httpError } from '../errors.js'
 import { hashPassword, verifyPassword } from '../password.js'
+import { ApiError, Email } from '../schemas.js'
 import { createUser } from '../users.js'
-
-const Email = Type.String({ format: 'email', maxLength: 254 })
 
 export const authRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, { db }) => {
   // Usado quando o e-mail não existe, para a resposta levar o mesmo tempo.
@@ -18,12 +17,13 @@ export const authRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, { d
       tags: ['Autenticação'],
       summary: 'Criar usuário e carteira',
       body: Type.Object({
-        name: Type.String({ minLength: 1, maxLength: 200, pattern: '\\S' }),
+        name: Type.String({ minLength: 1, maxLength: 200, pattern: '\\S', examples: ['Ana'] }),
         email: Email,
-        password: Type.String({ minLength: 8, maxLength: 128 }),
+        password: Type.String({ minLength: 8, maxLength: 128, examples: ['senha-de-teste'] }),
       }),
       response: {
         201: Type.Object({ id: Type.Integer(), name: Type.String(), email: Type.String() }),
+        '4xx': ApiError,
       },
     },
   }, async (req, reply) => reply.code(201).send(await createUser(db, req.body)))
@@ -33,8 +33,10 @@ export const authRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, { d
     schema: {
       tags: ['Autenticação'],
       summary: 'Obter token de acesso (válido por 1 hora)',
-      body: Type.Object({ email: Email, password: Type.String({ maxLength: 128 }) }),
-      response: { 200: Type.Object({ token: Type.String() }) },
+      body: Type.Object({ email: Email,
+        password: Type.String({ maxLength: 128, examples: ['senha-de-teste'] }),
+      }),
+      response: { 200: Type.Object({ token: Type.String() }), '4xx': ApiError },
     },
   }, async (req) => {
     const { rows } = await db.query<{ id: number; password_hash: string }>(

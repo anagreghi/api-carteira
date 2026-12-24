@@ -41,6 +41,7 @@ basta trocar `DATABASE_URL`.
 | Método | Rota | O que faz |
 |---|---|---|
 | POST | `/v1/auth/register` | Cria usuário e carteira |
+| POST | `/v1/auth/confirm` | Confirma o e-mail e cria a conta (só com o envio de e-mail ligado) |
 | POST | `/v1/auth/login` | Devolve o token de acesso |
 | GET | `/v1/balance` | Saldo |
 | POST | `/v1/deposits` | Depósito simulado |
@@ -68,6 +69,10 @@ curl localhost:3000/v1/transfers \
 - **Partidas dobradas:** cada operação grava um débito e um crédito que somam zero. O banco
   confere essa soma e impede alterar ou apagar o histórico.
 - **Defesa em camadas:** mesmo com um erro no código, uma restrição do banco impede saldo negativo.
+- **E-mail confirmado:** com `BREVO_API_KEY` e `EMAIL_FROM`, a conta só passa a existir quando o dono do
+  e-mail envia o código recebido e a senha. A resposta do cadastro é sempre a mesma, e só ele descobre se
+  já tinha conta. Sem as variáveis, a conta é criada na hora: serve para testar, não para uso real.
+- **Limite por usuário:** as rotas de carteira aceitam até 60 pedidos por minuto (30 em transferências).
 - **Centavos inteiros:** evitam erros de arredondamento.
 - **Paginação por cursor:** o extrato não repete nem pula itens quando chegam novas transações.
 
@@ -77,4 +82,7 @@ O núcleo está em [`src/ledger.ts`](src/ledger.ts) e [`migrations/001_init.sql`
 
 - Todos os depósitos passam por uma mesma conta "externa", que vira gargalo em volume alto.
 - O token vale 1 hora e não pode ser revogado antes disso.
-- O limite de tentativas de login fica na memória, portanto é contado por servidor.
+- Os limites de tentativas ficam na memória, portanto são contados por servidor.
+- A transferência avisa quando o destinatário não existe. O limite por usuário dificulta usar isso para
+  descobrir quem tem conta, mas não impede.
+- Contas criadas antes de ligar a confirmação de e-mail continuam valendo sem confirmar.

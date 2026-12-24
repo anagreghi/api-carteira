@@ -1,10 +1,9 @@
 import { pgCode, type Db } from './db.js'
 import { httpError } from './errors.js'
-import { hashPassword } from './password.js'
 
 /** Cria o usuário e a conta dele em um único comando: ou os dois existem, ou nenhum. */
 export async function createUser(
-  db: Db, input: { name: string; email: string; password: string },
+  db: Db, input: { name: string; email: string; passwordHash: string },
 ): Promise<{ id: number; name: string; email: string }> {
   const email = input.email.toLowerCase()
   try {
@@ -13,7 +12,7 @@ export async function createUser(
          INSERT INTO users (name, email, password_hash) VALUES ($1, $2, $3) RETURNING id
        )
        INSERT INTO accounts (user_id) SELECT id FROM u RETURNING user_id`,
-      [input.name, email, await hashPassword(input.password)],
+      [input.name, email, input.passwordHash],
     )
     return { id: rows[0]!.user_id, name: input.name, email }
   } catch (error) {

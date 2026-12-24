@@ -2,31 +2,64 @@ import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox'
 import { Type } from 'typebox'
 import type { Db } from '../db.js'
 import { httpError } from '../errors.js'
+import type { SendEmail } from '../mailer.js'
 import { hashPassword, verifyPassword } from '../password.js'
+import { confirmRegistration, requestRegistration } from '../registration.js'
 import { ApiError, Email } from '../schemas.js'
 import { createUser } from '../users.js'
 
-export const authRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, { db }) => {
+export const authRoutes: FastifyPluginAsyncTypebox<{
+  db: Db
+  sendEmail?: SendEmail | undefined
+}> = async (app, { db, sendEmail }) => {
   // Usado quando o e-mail não existe, para a resposta levar o mesmo tempo.
   const dummyHash = await hashPassword('senha inexistente')
   const config = { rateLimit: { max: 10, timeWindow: '1 minute' } }
+
+  const User = Type.Object({ id: Type.Integer(), name: Type.String(), email: Type.String() })
+  const Password = Type.String({ minLength: 8, maxLength: 128, examples: ['senha-de-teste'] })
 
   app.post('/register', {
     config,
     schema: {
       tags: ['Autenticação'],
-      summary: 'Criar usuário e carteira',
+      summary: sendEmail ? 'Pedir cadastro (o código chega por e-mail)' : 'Criar usuário e carteira',
       body: Type.Object({
         name: Type.String({ minLength: 1, maxLength: 200, pattern: '\\S', examples: ['Ana'] }),
         email: Email,
-        password: Type.String({ minLength: 8, maxLength: 128, examples: ['senha-de-teste'] }),
+        password: Password,
       }),
       response: {
-        201: Type.Object({ id: Type.Integer(), name: Type.String(), email: Type.String() }),
+        201: Type.Object(User.properties, { description: 'Conta criada, quando a API não confirma e-mails' }),
+        202: Type.Object({ message: Type.String() }, { description: 'Pedido recebido; falta confirmar o e-mail' }),
         '4xx': ApiError,
       },
     },
-  }, async (req, reply) => reply.code(201).send(await createUser(db, req.body)))
+  }, async (req, reply) => {
+    if (!sendEmail) {
+      const { password, ...user } = req.body
+      return reply.code(201).send(await createUser(db, { ...user, passwordHash: await hashPassword(password) }))
+    }
+    // Sem esperar o envio: nem a resposta nem o tempo dela revelam se o e-mail já tem conta.
+    requestRegistration(db, sendEmail, req.body)
+      .catch((error: unknown) => req.log.error(error, 'Falha ao pedir a confirmação do cadastro'))
+    return reply.code(202).send({ message: 'Se o e-mail puder ser cadastrado, você receberá um código para confirmar' })
+  })
+
+  if (sendEmail) {
+    app.post('/confirm', {
+      config,
+      schema: {
+        tags: ['Autenticação'],
+        summary: 'Confirmar o e-mail e criar usuário e carteira',
+        body: Type.Object({
+          token: Type.String({ minLength: 1, maxLength: 100, description: 'Código recebido por e-mail' }),
+          password: Password,
+        }),
+        response: { 201: User, '4xx': ApiError },
+      },
+    }, async (req, reply) => reply.code(201).send(await confirmRegistration(db, req.body)))
+  }
 
   app.post('/login', {
     config,

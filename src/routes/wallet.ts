@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox'
+import type { FastifyRequest } from 'fastify'
 import { Type } from 'typebox'
 import { requireFreshAuth, requireUser } from '../auth.js'
 import type { Db } from '../db.js'
@@ -25,6 +26,11 @@ const IdempotencyHeaders = Type.Object({
 })
 const secured = [{ bearer: [] }]
 
+/** Pedidos por minuto de cada usuário. Os de transferência são menos porque revelam quem tem conta. */
+const limitPerUser = (max: number) => ({
+  rateLimit: { max, timeWindow: '1 minute', keyGenerator: (req: FastifyRequest) => `user:${req.user.id}` },
+})
+
 /** Transferências acima deste valor (R$ 5.000,00) exigem senha conferida há até 10 minutos. */
 export const FRESH_AUTH_TRANSFER_CENTS = 500_000
 
@@ -32,6 +38,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
   app.addHook('onRequest', requireUser(db))
 
   app.get('/balance', {
+    config: limitPerUser(60),
     schema: {
       tags: ['Carteira'], summary: 'Consultar saldo', security: secured,
       response: { 200: Type.Object({ balanceCents: Type.Integer() }), '4xx': ApiError },
@@ -39,6 +46,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
   }, async (req) => ({ balanceCents: (await accountOf(db, req.user.id)).balance_cents }))
 
   app.post('/deposits', {
+    config: limitPerUser(60),
     schema: {
       tags: ['Carteira'], summary: 'Depositar (simulado, sem dinheiro real)', security: secured,
       headers: IdempotencyHeaders,
@@ -55,6 +63,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
   })
 
   app.post('/transfers', {
+    config: limitPerUser(30),
     schema: {
       tags: ['Carteira'], summary: 'Transferir para outro usuário', security: secured,
       description: 'Acima de R$ 5.000,00, exige reautenticação recente (/v1/auth/reauthenticate).',
@@ -79,6 +88,7 @@ export const walletRoutes: FastifyPluginAsyncTypebox<{ db: Db }> = async (app, {
   })
 
   app.get('/statement', {
+    config: limitPerUser(60),
     schema: {
       tags: ['Carteira'], summary: 'Extrato, do mais recente ao mais antigo', security: secured,
       querystring: Type.Object({

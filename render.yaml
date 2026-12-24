@@ -26,6 +26,13 @@ services:
       # O Render fica atrás da Cloudflare, que informa aqui o IP do visitante
       - key: CLIENT_IP_HEADER
         value: cf-connecting-ip
+      # Com as três, o cadastro exige confirmar o e-mail. Sem elas, a conta é criada na hora.
+      - key: MAILJET_API_KEY
+        sync: false
+      - key: MAILJET_SECRET_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
 
 databases:
   # O plano grátis do Render expira em 30 dias. Para manter no ar, troque DATABASE_URL.

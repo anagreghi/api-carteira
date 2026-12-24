@@ -7,7 +7,9 @@ import { requireFreshAuth, requireUser, signAccessToken } from '../auth.js'
 import type { BreachCheck } from '../breach.js'
 import type { Db } from '../db.js'
 import { httpError } from '../errors.js'
+import type { SendEmail } from '../mailer.js'
 import { hashPassword, PASSWORD_MAX, PASSWORD_MIN, verifyPassword } from '../password.js'
+import { confirmRegistration, requestRegistration } from '../registration.js'
 import { ApiError, Email } from '../schemas.js'
 import {
   createSession, markFreshAuth, revokeSession, revokeUserSessions, rotateRefreshToken,
@@ -20,6 +22,8 @@ export interface AuthRouteOptions {
   breachCheck: BreachCheck
   /** IP do visitante, já considerando o proxy da hospedagem. */
   clientIp: (req: FastifyRequest) => string
+  /** Com ele, a conta só é criada depois que o dono do e-mail confirma o cadastro. */
+  sendEmail?: SendEmail | undefined
 }
 
 const NewPassword = Type.String({
@@ -39,11 +43,12 @@ const Tokens = Type.Object({
 const AccessToken = Type.Object({
   token: Type.String(), tokenType: Type.Literal('Bearer'), expiresIn: Type.Integer(),
 })
+const User = Type.Object({ id: Type.Integer(), name: Type.String(), email: Type.String() })
 const secured = [{ bearer: [] }]
 const tags = ['Autenticação']
 
 export const authRoutes: FastifyPluginAsyncTypebox<AuthRouteOptions> = async (
-  app, { db, breachCheck, clientIp },
+  app, { db, breachCheck, clientIp, sendEmail },
 ) => {
   // Usado quando o e-mail não existe, para a resposta levar o mesmo tempo.
   const dummyHash = await hashPassword(randomUUID())
@@ -114,23 +119,52 @@ export const authRoutes: FastifyPluginAsyncTypebox<AuthRouteOptions> = async (
     config,
     schema: {
       tags,
-      summary: 'Criar usuário e carteira',
+      summary: sendEmail ? 'Pedir cadastro (o código chega por e-mail)' : 'Criar usuário e carteira',
       body: Type.Object({
         name: Type.String({ minLength: 1, maxLength: 200, pattern: '\\S', examples: ['Ana'] }),
         email: Email,
         password: NewPassword,
       }),
       response: {
-        201: Type.Object({ id: Type.Integer(), name: Type.String(), email: Type.String() }),
+        201: Type.Object(User.properties, { description: 'Conta criada, quando a API não confirma e-mails' }),
+        202: Type.Object({ message: Type.String() }, { description: 'Pedido recebido; falta confirmar o e-mail' }),
         '4xx': ApiError,
       },
     },
   }, async (req, reply) => {
+    // A consulta só depende da senha: recusar uma senha vazada não revela se o e-mail tem conta.
     await assertNotBreached(req.body.password, req.log)
-    const user = await createUser(db, req.body)
-    await audit(db, { event: 'register', userId: user.id, ip: clientIp(req) })
-    return reply.code(201).send(user)
+    if (!sendEmail) {
+      const { password, ...input } = req.body
+      const user = await createUser(db, { ...input, passwordHash: await hashPassword(password) })
+      await audit(db, { event: 'register', userId: user.id, ip: clientIp(req) })
+      return reply.code(201).send(user)
+    }
+    // Sem esperar o envio: nem a resposta nem o tempo dela revelam se o e-mail já tem conta.
+    requestRegistration(db, sendEmail, req.body)
+      .catch((error: unknown) => req.log.error(error, 'Falha ao pedir a confirmação do cadastro'))
+    return reply.code(202).send({ message: 'Se o e-mail puder ser cadastrado, você receberá um código para confirmar' })
   })
+
+  if (sendEmail) {
+    app.post('/confirm', {
+      config,
+      schema: {
+        tags,
+        summary: 'Confirmar o e-mail e criar usuário e carteira',
+        description: 'Pede o código recebido por e-mail e a mesma senha escolhida no cadastro.',
+        body: Type.Object({
+          token: Type.String({ minLength: 1, maxLength: 100, description: 'Código recebido por e-mail' }),
+          password: AnyPassword,
+        }),
+        response: { 201: User, '4xx': ApiError },
+      },
+    }, async (req, reply) => {
+      const user = await confirmRegistration(db, req.body)
+      await audit(db, { event: 'register', userId: user.id, ip: clientIp(req), details: { emailConfirmed: true } })
+      return reply.code(201).send(user)
+    })
+  }
 
   app.post('/login', {
     config,

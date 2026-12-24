@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { buildApp } from '../src/app.js'
 import type { Db } from '../src/db.js'
-import { createTestDb, PASSWORD, testApp } from './helpers.js'
+import type { Email } from '../src/mailer.js'
+import { createTestDb, LEAKED, PASSWORD, testApp } from './helpers.js'
 
 // Cada execução usa um banco próprio, criado e removido aqui.
 let db: Db
@@ -160,6 +162,76 @@ test('o banco protege o histórico e os saldos', async () => {
     SELECT max(t.id), (SELECT min(id) FROM accounts WHERE id NOT IN
       (SELECT account_id FROM entries WHERE transaction_id = (SELECT max(id) FROM transactions))), 5, 5
     FROM transactions t`), /não soma zero/)
+})
+
+test('com envio de e-mail, a conta só existe depois de confirmada pelo dono', async () => {
+  const sent: Email[] = []
+  // Mensagens ficam numa lista: nada sai para o Mailjet nem para a rede.
+  const confirming = await testApp(db, { sendEmail: async (email) => { sent.push(email) } })
+  const send = (path: string, payload: object) =>
+    confirming.inject({ method: 'POST', url: `/v1/auth/${path}`, payload })
+  const mailed = async (total: number) => {
+    for (let i = 0; i < 200 && sent.length < total; i++) await sleep(10)
+    assert.equal(sent.length, total)
+    return sent.at(-1)!
+  }
+  const codeIn = (email: Email) => /confirmação: (\w+)/.exec(email.text)![1]!
+  try {
+    const [sender, email] = [await newUser(100), 'dona@example.com']
+    const stranger = { name: 'Outra pessoa', email, password: 'frase da outra pessoa' }
+    const owner = { name: 'Dona', email: 'Dona@example.com', password: 'frase secreta da dona' }
+
+    const first = await send('register', stranger)
+    assert.equal(first.statusCode, 202)
+    const strangersCode = codeIn(await mailed(1))
+    const leaked = await send('register', { ...owner, password: LEAKED })
+    assert.equal(leaked.statusCode, 422, 'senha vazada é recusada antes de mandar e-mail')
+    assert.equal((await send('login', stranger)).statusCode, 401, 'ainda não existe')
+    assert.equal((await pay(sender, { token: '', email }, 1)).statusCode, 404, 'e não recebe')
+
+    await send('register', owner)
+    const ownersCode = codeIn(await mailed(2))
+    const confirm = (token: string, password: string) => send('confirm', { token, password })
+    assert.equal((await confirm(strangersCode, owner.password)).statusCode, 400, 'código do cadastro de outra pessoa')
+    assert.equal((await confirm('0'.repeat(32), owner.password)).statusCode, 400)
+    const created = await confirm(ownersCode, owner.password)
+    assert.equal(created.statusCode, 201)
+    assert.equal(created.json().name, 'Dona')
+    const audited = await db.query(`SELECT details FROM audit_log WHERE event = 'register' AND user_id = $1`,
+      [created.json().id])
+    assert.deepEqual(audited.rows.map((r) => r.details), [{ emailConfirmed: true }], 'a confirmação entra na auditoria')
+    assert.equal((await confirm(ownersCode, owner.password)).statusCode, 400, 'o código vale uma vez')
+    assert.equal((await confirm(strangersCode, stranger.password)).statusCode, 400, 'os outros pedidos caem')
+    assert.equal((await send('login', owner)).statusCode, 200)
+    assert.equal((await pay(sender, { token: '', email }, 1)).statusCode, 201)
+
+    const repeated = await send('register', stranger)
+    assert.deepEqual([repeated.statusCode, repeated.body], [202, first.body], 'a resposta não revela a conta')
+    assert.match((await mailed(3)).subject, /já tem/)
+
+    await Promise.all(Array.from({ length: 3 }, () => send('register', stranger)))
+    await sleep(500)
+    assert.equal(sent.length, 5, 'no máximo 3 mensagens por hora para o mesmo e-mail')
+  } finally {
+    await confirming.close()
+  }
+})
+
+test('transferências têm limite por usuário', async () => {
+  const [ana, bia] = [await newUser(100), await newUser(100)]
+  const codes = []
+  for (let i = 0; i < 31; i++) codes.push((await pay(ana, { token: '', email: `p${i}@example.org` }, 1)).statusCode)
+  assert.deepEqual([codes[29], codes[30]], [404, 429])
+  assert.equal((await pay(bia, ana, 1)).statusCode, 201, 'o limite é separado por usuário')
+})
+
+test('respostas levam cabeçalhos de segurança', async () => {
+  for (const url of ['/health', '/docs/']) {
+    const { headers } = await app.inject(url)
+    assert.equal(headers['x-content-type-options'], 'nosniff')
+    assert.match(String(headers['content-security-policy']), /default-src/)
+    assert.ok(headers['strict-transport-security'])
+  }
 })
 
 test('login tem limite de tentativas por visitante', async () => {

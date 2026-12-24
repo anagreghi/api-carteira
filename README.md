@@ -50,13 +50,15 @@ localmente, no arquivo `.env` (que o Git ignora).
 | `CLIENT_IP_HEADER` | Render → Environment (já vem no Blueprint) | Cabeçalho com o IP real do visitante, para os limites por IP |
 | `NODE_ENV` | Render → Environment (já vem no Blueprint) | `production` |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | Render → Environment (opcionais) | Emissor e público dos tokens; padrão `api-carteira` |
+| `MAILJET_API_KEY`, `MAILJET_SECRET_KEY`, `EMAIL_FROM` | Render → Environment (o Blueprint pede os valores) | Confirmação do e-mail no cadastro pelo Mailjet; as três juntas ou nenhuma. Sem elas, a conta é criada na hora |
 | `DEMO_PASSWORD` | Só onde roda `npm run seed` (`.env` local ou o Shell do Render) | Senha das contas de demonstração; 15+ caracteres, conferida contra vazamentos |
 
 ## Rotas
 
 | Método | Rota | O que faz |
 |---|---|---|
-| POST | `/v1/auth/register` | Cria usuário e carteira |
+| POST | `/v1/auth/register` | Cria usuário e carteira (com o envio de e-mail ligado, manda o código de confirmação) |
+| POST | `/v1/auth/confirm` | Confirma o e-mail e cria a conta (só com o envio de e-mail ligado) |
 | POST | `/v1/auth/login` | Devolve o token de acesso (15 min) e o refresh token |
 | POST | `/v1/auth/refresh` | Troca o refresh token por tokens novos (cada um vale uma vez) |
 | POST | `/v1/auth/reauthenticate` | Confirma a senha antes de uma ação sensível (vale 10 min) |
@@ -68,7 +70,7 @@ localmente, no arquivo `.env` (que o Git ignora).
 | POST | `/v1/transfers` | Transferência por e-mail |
 | GET | `/v1/statement?limit=20&before=` | Extrato paginado |
 
-Fora `register`, `login` e `refresh`, todas exigem `Authorization: Bearer <token>`. Depósitos e
+Fora `register`, `confirm`, `login` e `refresh`, todas exigem `Authorization: Bearer <token>`. Depósitos e
 transferências também exigem `Idempotency-Key`, um identificador único do pedido:
 
 ```bash
@@ -89,6 +91,11 @@ curl localhost:3000/v1/transfers \
 - **Partidas dobradas:** cada operação grava um débito e um crédito que somam zero. O banco
   confere essa soma e impede alterar ou apagar o histórico.
 - **Defesa em camadas:** mesmo com um erro no código, uma restrição do banco impede saldo negativo.
+- **E-mail confirmado:** com as variáveis do Mailjet (veja `.env.example`), a conta só passa a existir
+  quando o dono do e-mail envia o código recebido e a senha. A resposta do cadastro é sempre a mesma, e só
+  ele descobre se já tinha conta. Sem as variáveis, a conta é criada na hora: serve para testar, não para
+  uso real.
+- **Limite por usuário:** as rotas de carteira aceitam até 60 pedidos por minuto (30 em transferências).
 - **Centavos inteiros:** evitam erros de arredondamento.
 - **Paginação por cursor:** o extrato não repete nem pula itens quando chegam novas transações.
 
@@ -112,7 +119,12 @@ NIST SP 800-63B-4 e LGPD). O que está implementado, item por item:
 - Bloqueio por conta: 10 falhas em 15 minutos bloqueiam por 15 minutos (429 com `Retry-After`).
   O contador usa o SHA-256 do e-mail e vale também para e-mails sem conta, então o bloqueio não
   revela quem está cadastrado ([`src/throttle.ts`](src/throttle.ts)).
-- Limite por IP (10 por minuto) em todas as rotas de autenticação.
+- Limite por IP (10 por minuto) em todas as rotas de autenticação e, nas rotas da carteira, por
+  usuário (60 por minuto; 30 em transferências).
+- Confirmação do e-mail no cadastro (com as variáveis do Mailjet): a conta só existe depois que o
+  dono do e-mail envia o código e a senha escolhida, então o login exige e-mail confirmado. O código
+  tem 128 bits, vale 1 hora e uma vez, e só o SHA-256 dele fica no banco; no máximo 3 mensagens
+  por hora para o mesmo endereço ([`src/registration.ts`](src/registration.ts)).
 
 **2. Acesso mínimo**
 - Toda rota da carteira exige token e sessão aberta; o usuário vem sempre do token, nunca do
@@ -134,10 +146,11 @@ NIST SP 800-63B-4 e LGPD). O que está implementado, item por item:
 **4. Transporte e segredos**
 - O Render só serve HTTPS; a API envia HSTS de 2 anos.
 - Segredos só em variáveis de ambiente. Sem `JWT_SECRET` de 32+ caracteres o servidor não sobe;
-  `DEMO_PASSWORD` também vem só do ambiente.
+  `DEMO_PASSWORD` e as chaves do Mailjet também vêm só do ambiente.
 
 **5. Registro**
-- Tabela `audit_log` só de inclusão (o banco recusa `UPDATE`, `DELETE` e `TRUNCATE`) com cadastro,
+- Tabela `audit_log` só de inclusão (o banco recusa `UPDATE`, `DELETE` e `TRUNCATE`) com cadastro
+  (na confirmação do e-mail, quando ligada),
   login certo e errado, bloqueio, reuso de refresh token, reautenticação, logout, logout-all e
   troca de senha. Cada linha guarda o hash da anterior; `verifyAuditChain` refaz a corrente e
   aponta a primeira linha alterada ([`src/audit.ts`](src/audit.ts)). Sem senha, token ou e-mail.
@@ -156,7 +169,8 @@ NIST SP 800-63B-4 e LGPD). O que está implementado, item por item:
 - Erros 500 respondem só "Erro interno"; os detalhes ficam no log, sem dados pessoais.
 
 **8/9. Dados e LGPD**
-- Guarda só nome, e-mail, hash da senha e o necessário para sessões e auditoria. Na
+- Guarda só nome, e-mail, hash da senha e o necessário para sessões e auditoria. Cadastros à
+  espera de confirmação expiram em 1 hora e são apagados no pedido seguinte. Na
   demonstração os dados são fictícios e o banco grátis some em 30 dias. Em produção valeria
   definir prazo de retenção para `sessions`, `refresh_tokens` e `audit_log`, backup cifrado e um
   canal para o titular pedir seus dados ou a exclusão.
@@ -171,7 +185,11 @@ Os testes de segurança estão em [`test/seguranca.test.ts`](test/seguranca.test
 - **Auditoria só de inclusão:** o banco impede alterar o registro, mas quem tem acesso de dono ao
   banco pode desligar a proteção. A corrente de hashes mostra a alteração; em produção valeria
   um usuário do banco só com `INSERT` nessa tabela e uma cópia em armazenamento imutável.
-- **Cadastro revela e-mail em uso** (409). Evitar isso exige confirmar o e-mail por mensagem, o
-  que a demonstração não tem.
-- O limite por IP fica na memória e é contado por servidor; o bloqueio por conta fica no banco.
+- **Sem as variáveis do Mailjet**, o cadastro revela e-mail em uso (409) e a conta vale sem
+  confirmar o e-mail: serve para testar, não para uso real. Com elas, a resposta é sempre a mesma (202).
+- Os limites por IP e por usuário ficam na memória e são contados por servidor; o bloqueio por
+  conta fica no banco.
 - Todos os depósitos passam por uma mesma conta "externa", que vira gargalo em volume alto.
+- A transferência avisa quando o destinatário não existe. O limite por usuário dificulta usar isso para
+  descobrir quem tem conta, mas não impede.
+- Contas criadas antes de ligar a confirmação de e-mail continuam valendo sem confirmar.

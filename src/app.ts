@@ -8,16 +8,18 @@ import Fastify, { type FastifyError, type FastifyRequest } from 'fastify'
 import { JWT_ALGORITHM } from './auth.js'
 import { hibpBreachCheck, type BreachCheck } from './breach.js'
 import { pgCode, type Db } from './db.js'
+import type { SendEmail } from './mailer.js'
 import { authRoutes } from './routes/auth.js'
 import { walletRoutes } from './routes/wallet.js'
 import { validatorCompiler } from './validation.js'
 
-const INTRO = `Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
+const intro = (confirmsEmail: boolean) => `Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
 
 **Como testar**
-1. Crie duas contas em \`/v1/auth/register\`. Invente os e-mails (o do exemplo pode já
-   estar em uso) e não use uma senha real. A senha precisa de 15 caracteres ou mais: uma frase
-   serve.
+1. Crie duas contas em \`/v1/auth/register\` e não use uma senha real. A senha precisa de 15
+   caracteres ou mais: uma frase serve. ${confirmsEmail
+  ? 'O código que chega por e-mail confirma cada uma\n   em \`/v1/auth/confirm\`.'
+  : 'Invente os e-mails (o do exemplo pode já estar\n   em uso).'}
 2. Faça login com a primeira e copie o \`token\` (vale 15 minutos; renove com o
    \`refreshToken\` em \`/v1/auth/refresh\`).
 3. Clique em **Authorize** e cole o token.
@@ -63,6 +65,8 @@ export async function buildApp(options: {
   breachCheck?: BreachCheck
   jwtIssuer?: string
   jwtAudience?: string
+  /** Com ele, a conta só é criada depois que o dono do e-mail confirma o cadastro. */
+  sendEmail?: SendEmail
 }) {
   const { db } = options
   if (options.jwtSecret.length < 32) throw new Error('JWT_SECRET precisa de 32 caracteres ou mais')
@@ -139,7 +143,7 @@ export async function buildApp(options: {
   await app.register(rateLimit, { global: false, keyGenerator: clientIp })
   await app.register(swagger, {
     openapi: {
-      info: { title: 'API de carteira digital', version: '1.0.0', description: INTRO },
+      info: { title: 'API de carteira digital', version: '1.0.0', description: intro(options.sendEmail !== undefined) },
       components: {
         securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
       },
@@ -156,6 +160,7 @@ export async function buildApp(options: {
   })
   await app.register(authRoutes, {
     prefix: '/v1/auth', db, clientIp, breachCheck: options.breachCheck ?? hibpBreachCheck(),
+    sendEmail: options.sendEmail,
   })
   await app.register(walletRoutes, { prefix: '/v1', db })
 

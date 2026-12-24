@@ -9,6 +9,7 @@ const app = await buildApp({
   db,
   jwtSecret: env('JWT_SECRET'),
   logger: true,
+  ...(process.env.CLIENT_IP_HEADER && { clientIpHeader: process.env.CLIENT_IP_HEADER }),
 })
 db.on('error', (error) => app.log.error(error))
 app.addHook('onClose', () => db.end())

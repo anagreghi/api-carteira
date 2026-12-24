@@ -44,7 +44,7 @@ before(async () => {
   await root.query(`CREATE DATABASE ${dbName}`)
   await migrate(db)
   await migrate(db) // aplicar de novo não pode falhar
-  app = await buildApp({ db, jwtSecret: 'x'.repeat(32) })
+  app = await buildApp({ db, jwtSecret: 'x'.repeat(32), clientIpHeader: 'CF-Connecting-IP' })
 })
 after(async () => {
   try {
@@ -175,4 +175,9 @@ test('login tem limite de tentativas', async () => {
     codes.push((await post('/auth/login', { email: 'ninguem@example.com', password: 'x' })).statusCode)
   }
   assert.equal(codes.at(-1), 429)
+  const otherVisitor = await app.inject({
+    method: 'POST', url: '/v1/auth/login', headers: { 'cf-connecting-ip': '203.0.113.9' },
+    payload: { email: 'ninguem@example.com', password: 'x' },
+  })
+  assert.equal(otherVisitor.statusCode, 401, 'o limite é separado por visitante')
 })

@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: api-carteira
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: JWT_SECRET
+        generateValue: true
+      # Endereço do PostgreSQL: o Render pede o valor ao criar o serviço
+      - key: DATABASE_URL
+        sync: false
+      # O Render fica atrás da Cloudflare, que informa aqui o IP do visitante
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip

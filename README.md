@@ -24,6 +24,11 @@ Documentação interativa: http://localhost:3000/docs
 - Testes (com o banco ligado): `npm test`
 - Produção: `npm run build && npm start`
 
+## Publicar
+
+O [`render.yaml`](render.yaml) descreve o serviço no Render (New → Blueprint). O banco pode ser
+qualquer PostgreSQL: informe o endereço em `DATABASE_URL`. As tabelas são criadas ao iniciar.
+
 ## Rotas
 
 | Método | Rota | O que faz |

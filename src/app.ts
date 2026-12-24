@@ -12,6 +12,8 @@ export async function buildApp(options: {
   db: Db
   jwtSecret: string
   logger?: boolean
+  /** Cabeçalho em que o proxy da hospedagem informa o IP real do visitante. */
+  clientIpHeader?: string
 }) {
   const { db } = options
   if (options.jwtSecret.length < 32) throw new Error('JWT_SECRET precisa de 32 caracteres ou mais')
@@ -35,7 +37,15 @@ export async function buildApp(options: {
   })
 
   await app.register(jwt, { secret: options.jwtSecret, sign: { expiresIn: '1h' } })
-  await app.register(rateLimit, { global: false })
+  const ipHeader = options.clientIpHeader?.toLowerCase()
+  await app.register(rateLimit, {
+    global: false,
+    // Atrás de um proxy, req.ip é o do proxy: sem isto, todos dividiriam o mesmo limite.
+    keyGenerator: (req) => {
+      const ip = ipHeader && req.headers[ipHeader]
+      return typeof ip === 'string' && ip ? ip : req.ip
+    },
+  })
   await app.register(swagger, {
     openapi: {
       info: { title: 'API de carteira digital', version: '1.0.0' },
@@ -46,6 +56,7 @@ export async function buildApp(options: {
   })
   await app.register(swaggerUi, { routePrefix: '/docs' })
 
+  app.get('/', { schema: { hide: true } }, async (_req, reply) => reply.redirect('/docs'))
   app.get('/health', { schema: { tags: ['Sistema'] } }, async () => {
     await db.query('SELECT 1')
     return { status: 'ok' }

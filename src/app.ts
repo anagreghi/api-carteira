@@ -1,18 +1,21 @@
+import helmet from '@fastify/helmet'
 import jwt from '@fastify/jwt'
 import rateLimit from '@fastify/rate-limit'
 import swagger from '@fastify/swagger'
 import swaggerUi from '@fastify/swagger-ui'
 import Fastify, { type FastifyError } from 'fastify'
 import { pgCode, type Db } from './db.js'
+import type { SendEmail } from './mailer.js'
 import { authRoutes } from './routes/auth.js'
 import { walletRoutes } from './routes/wallet.js'
 import { validatorCompiler } from './validation.js'
 
-const INTRO = `Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
+const intro = (confirmsEmail: boolean) => `Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
 
 **Como testar**
-1. Crie duas contas em \`/v1/auth/register\`. Invente os e-mails (o do exemplo pode já
-   estar em uso) e não use uma senha real.
+1. Crie duas contas em \`/v1/auth/register\` e não use uma senha real. ${confirmsEmail
+  ? 'O código que chega por e-mail\n   confirma cada uma em \`/v1/auth/confirm\`.'
+  : 'Invente os e-mails (o do\n   exemplo pode já estar em uso).'}
 2. Faça login com a primeira e copie o \`token\`.
 3. Clique em **Authorize** e cole o token.
 4. Deposite um valor e transfira para o e-mail da segunda conta. Cada pedido novo precisa de uma
@@ -27,6 +30,8 @@ export async function buildApp(options: {
   logger?: boolean
   /** Cabeçalho em que o proxy da hospedagem informa o IP real do visitante. */
   clientIpHeader?: string
+  /** Com ele, a conta só é criada depois que o dono do e-mail confirma o cadastro. */
+  sendEmail?: SendEmail
 }) {
   const { db } = options
   if (options.jwtSecret.length < 32) throw new Error('JWT_SECRET precisa de 32 caracteres ou mais')
@@ -49,6 +54,7 @@ export async function buildApp(options: {
     })
   })
 
+  await app.register(helmet)
   await app.register(jwt, { secret: options.jwtSecret, sign: { expiresIn: '1h' } })
   const ipHeader = options.clientIpHeader?.toLowerCase()
   await app.register(rateLimit, {
@@ -61,20 +67,20 @@ export async function buildApp(options: {
   })
   await app.register(swagger, {
     openapi: {
-      info: { title: 'API de carteira digital', version: '1.0.0', description: INTRO },
+      info: { title: 'API de carteira digital', version: '1.0.0', description: intro(options.sendEmail !== undefined) },
       components: {
         securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
       },
     },
   })
-  await app.register(swaggerUi, { routePrefix: '/docs', theme: { title: 'API de carteira digital' } })
+  await app.register(swaggerUi, { routePrefix: '/docs', staticCSP: true, theme: { title: 'API de carteira digital' } })
 
   app.get('/', { schema: { hide: true } }, async (_req, reply) => reply.redirect('/docs'))
   app.get('/health', { schema: { tags: ['Sistema'] } }, async () => {
     await db.query('SELECT 1')
     return { status: 'ok' }
   })
-  await app.register(authRoutes, { prefix: '/v1/auth', db })
+  await app.register(authRoutes, { prefix: '/v1/auth', db, sendEmail: options.sendEmail })
   await app.register(walletRoutes, { prefix: '/v1', db })
 
   return app

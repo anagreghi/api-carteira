@@ -1,16 +1,20 @@
 import { buildApp } from './app.js'
-import { env } from './config.js'
+import { emailConfig, env } from './config.js'
 import { migrate, openDb } from './db.js'
+import { brevoMailer } from './mailer.js'
 
 const db = openDb(env('DATABASE_URL'))
 await migrate(db)
 
+const email = emailConfig()
 const app = await buildApp({
   db,
   jwtSecret: env('JWT_SECRET'),
   logger: true,
   ...(process.env.CLIENT_IP_HEADER && { clientIpHeader: process.env.CLIENT_IP_HEADER }),
+  ...(email && { sendEmail: brevoMailer(email) }),
 })
+if (!email) app.log.warn('Sem BREVO_API_KEY e EMAIL_FROM, os e-mails dos cadastros não são confirmados')
 db.on('error', (error) => app.log.error(error))
 app.addHook('onClose', () => db.end())
 

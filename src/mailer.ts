@@ -5,20 +5,24 @@ export interface Email {
 }
 export type SendEmail = (email: Email) => Promise<void>
 
-/** Envia pela API HTTP da Brevo (https://www.brevo.com). */
-export const brevoMailer = (options: { apiKey: string; from: string }): SendEmail =>
-  async ({ to, subject, text }) => {
-    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+/** Envia pela Send API v3.1 da Mailjet (https://dev.mailjet.com/email/guides/send-api-v31/). */
+export const mailjetMailer = (options: { apiKey: string; secretKey: string; from: string }): SendEmail => {
+  const credentials = Buffer.from(`${options.apiKey}:${options.secretKey}`).toString('base64')
+  return async ({ to, subject, text }) => {
+    const response = await fetch('https://api.mailjet.com/v3.1/send', {
       method: 'POST',
-      headers: { 'api-key': options.apiKey, 'content-type': 'application/json' },
+      headers: { authorization: `Basic ${credentials}`, 'content-type': 'application/json' },
       body: JSON.stringify({
-        sender: { name: 'API de carteira', email: options.from },
-        to: [{ email: to }],
-        subject,
-        textContent: text,
+        Messages: [{
+          From: { Name: 'API de carteira', Email: options.from },
+          To: [{ Email: to }],
+          Subject: subject,
+          TextPart: text,
+        }],
       }),
       signal: AbortSignal.timeout(15_000),
     })
     // Sem o corpo da resposta: ele pode trazer o endereço da pessoa, e o erro vai para o log.
-    if (!response.ok) throw new Error(`A Brevo recusou o envio (HTTP ${response.status})`)
+    if (!response.ok) throw new Error(`A Mailjet recusou o envio (HTTP ${response.status})`)
   }
+}

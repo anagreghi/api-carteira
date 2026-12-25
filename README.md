@@ -5,7 +5,7 @@ API REST para guardar saldo, transferir entre usuários e consultar extrato, com
 
 Projeto de portfólio: os depósitos são simulados e não há dinheiro real.
 
-**Demonstração:** https://api-carteira-1q2a.onrender.com/docs (plano grátis: o primeiro acesso
+**Demonstração:** https://api-carteira-cqqv.onrender.com/docs (plano grátis: o primeiro acesso
 pode levar cerca de um minuto).
 
 Para testar pelo navegador: crie duas contas em `register` (senha de 15 caracteres ou mais; uma

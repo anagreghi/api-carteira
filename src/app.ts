@@ -28,7 +28,7 @@ const intro = (confirmsEmail: boolean) => `Projeto de portfólio: os depósitos 
 
 Os valores são em centavos: 2500 = R$ 25,00. Transferências acima de R$ 5.000,00, trocar a senha
 e encerrar todas as sessões pedem a senha de novo em \`/v1/auth/reauthenticate\` (vale 10 minutos).
-[Código no GitHub](https://github.com/anagreghi/api-carteira)`
+[Código no GitHub](https://github.com/greghiapm/api-carteira)`
 
 /** CSP da página /docs: scripts só do próprio servidor; estilos inline só porque o Swagger UI usa. */
 const DOCS_CSP = "default-src 'none'; script-src 'self'; script-src-attr 'none'; " +
